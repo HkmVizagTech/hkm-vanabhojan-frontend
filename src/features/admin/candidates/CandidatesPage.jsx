@@ -1,5 +1,5 @@
 import React, { useCallback, useMemo, useRef, useState } from 'react';
-import { Box, Button, SimpleGrid, Text, useDisclosure } from '@chakra-ui/react';
+import { Box, Button, HStack, SimpleGrid, Text, useDisclosure } from '@chakra-ui/react';
 import { CheckCheck, Clock, Download, IndianRupee, User, UserCheck, Users } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { candidatesApi } from '../../../services/candidates';
@@ -27,6 +27,7 @@ import CandidateDetailModal from './CandidateDetailModal';
 import RazorpayCheck from './RazorpayCheck';
 import { useCandidateActions } from './useCandidateActions';
 import { awaitingApproval, matchesApproval } from './needsApproval';
+import { TEAMS_BY_GENDER } from '../../../config/teams';
 import { ACTION_COPY, PAYMENT_COLORS, PAYMENT_STATUSES } from './constants';
 
 const PAGE_SIZE = 50;
@@ -38,6 +39,7 @@ const toExcelRow = (row, index) => ({
   'S.No': index + 1,
   Name: row.name,
   Gender: row.gender,
+  Team: row.team || '',
   Email: row.email,
   Area: row.area,
   College: row.college,
@@ -61,6 +63,10 @@ const toExcelRow = (row, index) => ({
 });
 
 const TYPE_OPTIONS = [{ value: 'College', label: 'Students' }, { value: 'Working', label: 'Working' }];
+// Team filter value for people who have not been given a team yet (teams are assigned at the gate scan).
+const NO_TEAM = '__none__';
+const matchesTeam = (c, team) => !team || (team === NO_TEAM ? !c.team : c.team === team);
+
 const APPROVAL_OPTIONS = [
   { value: 'verify', label: 'To verify' },
   { value: 'Accepted', label: 'Accepted' },
@@ -77,7 +83,7 @@ export default function CandidatesPage() {
     [eventId, loaded]
   );
   const eventName = events.find(e => e._id === eventId)?.name;
-  const [filters, setFilters] = useState({ college: '', area: '', gender: '', type: '', approval: '', payment: '', start: '', end: '', search: '' });
+  const [filters, setFilters] = useState({ college: '', area: '', gender: '', team: '', type: '', approval: '', payment: '', start: '', end: '', search: '' });
   const [selectedId, setSelectedId] = useState(null);
   const { isOpen: isDetailOpen, onOpen: openDetail, onClose: closeDetail } = useDisclosure();
   const search = useDebouncedValue(filters.search);
@@ -99,8 +105,8 @@ export default function CandidatesPage() {
   const colleges = useMemo(() => uniqueSorted(data.map(c => c.college)), [data]);
   const areas = useMemo(() => areaOptions(data.map(c => c.area)), [data]);
 
-  // Everything except the status chip, so each chip can show how many it would give.
-  const baseFiltered = useMemo(
+  // Everything except the team and the status chip, so the team counts and each chip can show how many they would give.
+  const scopeFiltered = useMemo(
     () =>
       data.filter(
         c =>
@@ -114,6 +120,26 @@ export default function CandidatesPage() {
       ),
     [data, filters.college, filters.area, filters.gender, filters.type, filters.approval, filters.start, filters.end, search]
   );
+  const baseFiltered = useMemo(() => scopeFiltered.filter(c => matchesTeam(c, filters.team)), [scopeFiltered, filters.team]);
+
+  // Head count of every team (zero included), following the other filters. Teams are given at the gate scan.
+  const teamCounts = useMemo(() => {
+    const counts = new Map();
+    scopeFiltered.forEach(c => c.team && counts.set(c.team, (counts.get(c.team) || 0) + 1));
+    const groups = Object.entries(TEAMS_BY_GENDER)
+      .filter(([gender]) => !filters.gender || filters.gender === gender)
+      .map(([gender, names]) => ({
+        gender,
+        color: gender === 'Female' ? 'pink' : 'blue',
+        teams: names.map(name => ({ name, count: counts.get(name) || 0 })),
+      }));
+    return { groups, none: scopeFiltered.filter(c => !c.team).length };
+  }, [scopeFiltered, filters.gender]);
+  const teamOptions = [
+    ...teamCounts.groups.flatMap(g => g.teams.map(t => ({ value: t.name, label: `${t.name} (${t.count})` }))),
+    { value: NO_TEAM, label: `No team yet (${teamCounts.none})` },
+  ];
+  const toggleTeam = team => setFilters(prev => ({ ...prev, team: prev.team === team ? '' : team }));
   const filtered = useMemo(
     () => (filters.payment ? baseFiltered.filter(c => c.paymentStatus === filters.payment) : baseFiltered),
     [baseFiltered, filters.payment]
@@ -165,7 +191,7 @@ export default function CandidatesPage() {
   );
 
   const handleExport = () =>
-    exportToExcel({ rows: filtered.map(toExcelRow), sheetName: 'Candidates', fileName: `candidates-${(eventName || 'all-events').replace(/\s+/g, '-')}.xlsx` });
+    exportToExcel({ rows: filtered.map(toExcelRow), sheetName: 'Candidates', fileName: `candidates-${[eventName || 'all-events', filters.team && (filters.team === NO_TEAM ? 'no-team' : `team-${filters.team}`)].filter(Boolean).join('-').replace(/\s+/g, '-')}.xlsx` });
 
   const pendingCopy = actions.pending ? ACTION_COPY[actions.pending.action] : null;
 
@@ -206,12 +232,30 @@ export default function CandidatesPage() {
         </SimpleGrid>
       </Reveal>
 
+      <Box mb={4} p={3} bg="bg.card" borderRadius="xl" borderWidth="1px" borderColor="border.soft">
+        <Text fontSize="xs" fontWeight="semibold" mb={2}>Teams (click to filter)</Text>
+        {teamCounts.groups.map(g => (
+          <HStack key={g.gender} align="center" spacing={3} mb={2} flexWrap="wrap">
+            <Text fontSize="xs" color="text.muted" minW="44px">{g.gender === 'Female' ? 'Girls' : 'Boys'}</Text>
+            <StatusChips
+              options={g.teams.map(t => ({ value: t.name, label: t.name, count: t.count, color: g.color }))}
+              value={filters.team}
+              onChange={toggleTeam}
+            />
+          </HStack>
+        ))}
+        <Text fontSize="xs" color="text.muted">
+          {teamCounts.groups.reduce((sum, g) => sum + g.teams.reduce((n, t) => n + t.count, 0), 0)} in teams · {teamCounts.none} without a team yet
+        </Text>
+      </Box>
+
       <FilterBar columns={{ base: 1, sm: 2, lg: 3, xl: 4 }}>
         <SelectFilter label="Type" placeholder="All types" value={filters.type} onChange={setFilter('type')} options={TYPE_OPTIONS} />
         <SelectFilter label="Student ID" placeholder="Any" value={filters.approval} onChange={setFilter('approval')} options={APPROVAL_OPTIONS} />
         <SelectFilter label="College" placeholder="All colleges" value={filters.college} onChange={setFilter('college')} options={colleges} />
         <SelectFilter label="Area" placeholder="All areas" value={filters.area} onChange={setFilter('area')} options={areas} />
         <SelectFilter label="Gender" placeholder="All" value={filters.gender} onChange={setFilter('gender')} options={['Male', 'Female']} />
+        <SelectFilter label="Team" placeholder="All teams" value={filters.team} onChange={setFilter('team')} options={teamOptions} />
         <InputFilter label="From" type="date" value={filters.start} onChange={setFilter('start')} />
         <InputFilter label="To" type="date" value={filters.end} onChange={setFilter('end')} />
         <InputFilter label="Search" placeholder="Name, email, phone, college..." value={filters.search} onChange={setFilter('search')} />

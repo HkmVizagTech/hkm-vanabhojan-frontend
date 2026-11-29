@@ -68,6 +68,11 @@ export const candidateColumns = [
   },
   { key: 'gender', header: 'Gender', render: c => c.gender },
   {
+    key: 'team',
+    header: 'Team',
+    render: c => (c.team ? <Tag size="sm" colorScheme={c.gender === 'Female' ? 'pink' : 'blue'}>{c.team}</Tag> : <chakra.span color="text.muted">-</chakra.span>),
+  },
+  {
     key: 'phone',
     header: 'Phone',
     render: c => (
