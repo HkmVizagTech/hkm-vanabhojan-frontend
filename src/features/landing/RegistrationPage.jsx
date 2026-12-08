@@ -1,5 +1,6 @@
-import React, { useCallback } from 'react';
-import { Box, Container } from '@chakra-ui/react';
+import React, { useCallback, useEffect } from 'react';
+import { Box, Container, useToast } from '@chakra-ui/react';
+import { useSearchParams } from 'react-router-dom';
 import PublicShell from '../../components/layout/PublicShell';
 import SiteHeader from '../../components/layout/SiteHeader';
 import SiteFooter from '../../components/layout/SiteFooter';
@@ -18,6 +19,21 @@ import { preloadRazorpay } from '../../hooks/useRazorpay';
 export default function RegistrationPage() {
   const { event, status } = useCurrentEvent();
   const open = Boolean(event?.registrationOpen);
+  const toast = useToast();
+  const [params, setParams] = useSearchParams();
+
+  // Back from Razorpay's redirect payment page without paying.
+  useEffect(() => {
+    if (params.get('payment') !== 'failed') return;
+    toast({
+      title: "Payment didn't go through",
+      description: `${params.get('reason') || 'The payment was not completed.'} Nothing was taken, or any amount taken is returned by your bank. You can try again.`,
+      status: 'error',
+      duration: 9000,
+      isClosable: true,
+    });
+    setParams({}, { replace: true });
+  }, [params, setParams, toast]);
 
   const scrollToForm = useCallback(() => {
     preloadRazorpay();

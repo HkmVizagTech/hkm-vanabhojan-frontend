@@ -4,6 +4,7 @@ import { useToast } from '@chakra-ui/react';
 import { RAZORPAY_KEY } from '../../config/env';
 import { useCurrentEvent } from '../../context/CurrentEventContext';
 import { useRazorpay } from '../../hooks/useRazorpay';
+import { checkoutAppeared, redirectToRazorpay } from '../../lib/razorpayRedirect';
 import { getErrorMessage } from '../../services/http';
 import { registrationApi } from '../../services/registration';
 import { feeFor, peopleCount } from './validation';
@@ -59,20 +60,31 @@ export function usePayment() {
     async ({ payload, studentIdCard }) => {
       setIsPaying(true);
       try {
-        const Razorpay = await loadRazorpay();
+        // A browser that blocks the checkout script still gets to pay: we fall back to Razorpay's redirect page below.
+        const Razorpay = await loadRazorpay().catch(() => null);
         const amountInPaise = feeFor(event, payload.collegeOrWorking) * 100 * peopleCount(payload);
         const order = await registrationApi.createOrder({ amountInPaise, formData: payload, studentIdCard });
         if (!order?.id) throw new Error('Order creation failed');
 
+        const key = order.keyId || RAZORPAY_KEY;
+        const name = event?.title || 'Kartika Vanabhojanam';
+        const prefill = { name: payload.name, email: payload.email, contact: `91${payload.whatsappNumber}` };
+        const redirect = () => {
+          toast({ title: 'Opening the secure payment page…', description: 'Please wait, do not press back.', status: 'info', duration: 8000 });
+          redirectToRazorpay({ key, orderId: order.id, name, description: 'Registration Fee', prefill });
+        };
+        if (!Razorpay) return redirect();
+
         lastFailure.current = null;
+        let settled = false; // closed by the person, or paid: either way the window did open
         const checkout = new Razorpay({
-          key: order.keyId || RAZORPAY_KEY,
+          key,
           amount: order.amount,
           currency: 'INR',
-          name: event?.title || 'Kartika Vanabhojanam',
+          name,
           description: 'Registration Fee',
           order_id: order.id,
-          prefill: { name: payload.name, email: payload.email, contact: `91${payload.whatsappNumber}` },
+          prefill,
           theme: { color: '#20603d' },
           // Wallets are hidden: nearly every wallet payment was declined. Closing the window asks first, because a student
           // may be in their UPI app approving the payment.
@@ -80,6 +92,7 @@ export function usePayment() {
           modal: {
             confirm_close: true,
             ondismiss: () => {
+              settled = true;
               // Razorpay lets the student retry inside the window, so a failure is only reported once they close it.
               if (lastFailure.current) {
                 notifyError("Payment didn't go through", `${lastFailure.current} Nothing was taken, or any amount taken is returned by your bank. You can try again.`);
@@ -89,6 +102,7 @@ export function usePayment() {
             },
           },
           handler: async response => {
+            settled = true;
             lastFailure.current = null;
             try {
               if (!(await confirmPayment({ response, payload }))) {
@@ -123,6 +137,15 @@ export function usePayment() {
           lastFailure.current = response?.error?.description || 'The payment could not be completed.';
         });
         checkout.open();
+        // Opened but never shown (blocked frame): close it and use the redirect page instead.
+        if (!(await checkoutAppeared(6000, () => settled))) {
+          try {
+            checkout.close();
+          } catch {
+            /* already gone */
+          }
+          redirect();
+        }
       } catch (err) {
         // 409 means this person has already paid: say so, instead of a generic "Payment failed".
         const already = err?.response?.status === 409 && /already registered/i.test(getErrorMessage(err));
